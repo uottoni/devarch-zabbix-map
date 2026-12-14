@@ -10,8 +10,9 @@
       <Setter Property="Padding" Value="8,3" />
       <Setter Property="Margin" Value="2,0" />
     </Style>
-    <Style Selector="TreeViewItem">
+    <Style Selector="ListBoxItem">
       <Setter Property="MinHeight" Value="22" />
+      <Setter Property="Padding" Value="2,0" />
     </Style>
   </UserControl.Styles>
   <Panel>
@@ -53,21 +54,18 @@
     <Grid ColumnDefinitions="300,4,*">
       <!-- Árvore + mini-mapa -->
       <Grid RowDefinitions="*,4,240">
-        <TreeView x:Name="Tree" x:CompileBindings="True">
-          <TreeView.Styles>
-            <Style Selector="TreeViewItem" x:DataType="app:TreeNode">
-              <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}" />
-            </Style>
-          </TreeView.Styles>
-          <TreeView.ItemTemplate>
-            <TreeDataTemplate x:DataType="app:TreeNode" ItemsSource="{Binding Children}">
-              <StackPanel Orientation="Horizontal" Spacing="6">
+        <!-- Lista achatada e virtualizada: só as linhas visíveis existem. O TreeView não virtualiza e travava ao expandir grupos grandes. -->
+        <ListBox x:Name="Tree" x:CompileBindings="True" SelectionMode="Single">
+          <ListBox.ItemTemplate>
+            <DataTemplate x:DataType="app:TreeNode">
+              <StackPanel Orientation="Horizontal" Spacing="4" Margin="{Binding Indent}">
+                <TextBlock x:Name="Expander" Text="{Binding Glyph}" Width="14" TextAlignment="Center" VerticalAlignment="Center" />
                 <Ellipse Width="9" Height="9" Fill="{Binding Dot}" VerticalAlignment="Center" />
                 <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
               </StackPanel>
-            </TreeDataTemplate>
-          </TreeView.ItemTemplate>
-        </TreeView>
+            </DataTemplate>
+          </ListBox.ItemTemplate>
+        </ListBox>
         <GridSplitter Grid.Row="1" Background="#CCC" />
         <c:MiniMap x:Name="Overview" Grid.Row="2" ClipToBounds="True" />
       </Grid>

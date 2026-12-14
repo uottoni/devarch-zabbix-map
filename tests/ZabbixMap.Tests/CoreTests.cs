@@ -151,6 +151,32 @@ public class ClientTests
         await legacyClient.ConnectWithTokenAsync("t");
         Assert.True(Assert.Single(await legacyClient.GetHostsAsync()).Unavailable);
     }
+
+    [Fact]
+    public async Task PolledLists_ReuseTheResult_WhenTheAnswerIsUnchanged()
+    {
+        var server = new FakeZabbixServer("7.0.0");
+        var status = "1";
+        server.Methods["host.get"] = _ => JsonNode.Parse($$"""[{"hostid":"1","host":"a","name":"A","status":"0","interfaces":[{"main":"1","useip":"1","ip":"10.0.0.1","available":"{{status}}"}]}]""")!;
+        server.Methods["hostgroup.get"] = _ => JsonNode.Parse("""[{"groupid":"5","name":"G","hosts":[{"hostid":"1"}]}]""")!;
+        server.Methods["trigger.get"] = _ => JsonNode.Parse("""[{"triggerid":"9","description":"d","priority":"4","lastchange":"0","hosts":[{"hostid":"1"}]}]""")!;
+        using var client = Client(server);
+        await client.ConnectWithTokenAsync("t");
+
+        var first = await client.GetHostsAsync();
+        Assert.Same(first, await client.GetHostsAsync());
+        var groups = await client.GetHostGroupsAsync();
+        Assert.Same(groups, await client.GetHostGroupsAsync());
+        Assert.Equal(["1"], Assert.Single(groups).HostIds);
+        var triggers = await client.GetActiveTriggersAsync();
+        Assert.Same(triggers, await client.GetActiveTriggersAsync());
+        Assert.Equal(4, Assert.Single(triggers).Severity);
+
+        status = "2";
+        var changed = await client.GetHostsAsync();
+        Assert.NotSame(first, changed);
+        Assert.True(Assert.Single(changed).Unavailable);
+    }
 }
 
 public class MonitoringTests

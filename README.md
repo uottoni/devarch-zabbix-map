@@ -46,9 +46,9 @@ A conexão fica guardada na máquina: o token de API, ou a sessão devolvida pel
 
 O mesmo app roda no navegador, útil para depurar. No navegador não há bandeja, notificação do sistema nem janelas separadas: diálogos e o resumo do host abrem sobre o mapa, e conexão e configurações ficam só na memória da aba.
 
-1. Instale uma vez a carga de trabalho de WebAssembly, que exige root nesta instalação do .NET:
+1. Instale uma vez a carga de trabalho de WebAssembly (exige root só se o .NET estiver instalado para todo o sistema; numa instalação do usuário, rode sem `sudo`):
 
-       sudo dotnet workload install wasm-tools
+       dotnet workload install wasm-tools
 
    Sem ela o projeto compila, mas as bibliotecas nativas de desenho (Skia) não entram e a tela fica em branco.
 
@@ -65,6 +65,13 @@ O mesmo app roda no navegador, útil para depurar. No navegador não há bandeja
    Abra `http://localhost:5235` e conecte em `http://localhost:8089`, o proxy.
 
 Para colocar breakpoints no C#, abra a página no Chrome ou Edge com depuração remota (`--remote-debugging-port=9222`) e acesse `http://localhost:5235/_framework/debug`. Visual Studio e Rider também anexam pelo perfil em `src/ZabbixMap.Browser/Properties/launchSettings.json`. O console do navegador mostra o `Console.WriteLine` e as exceções do app.
+
+## Depurar no VS Code
+
+`.vscode/launch.json` traz duas formas de depuração (F5, escolha a configuração):
+
+- **App desktop**: compila `ZabbixMap.App` e anexa o depurador do .NET (`coreclr`). Breakpoints em qualquer projeto C# funcionam.
+- **App WebAssembly (Chrome)**: a tarefa `serve-browser` compila e sobe `ZabbixMap.Browser` em `http://localhost:5235` (`dotnet run`), e o depurador de JavaScript do VS Code abre o Chrome ligado ao proxy de depuração do WebAssembly. Breakpoints em C# funcionam; ao parar a depuração o servidor é encerrado. A porta 5235 precisa estar livre. **App WebAssembly + proxy CORS** faz o mesmo e antes sobe o proxy de `dev/CorsProxy`, perguntando a URL do Zabbix.
 
 ## Estrutura
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace ZabbixMap.Core;
@@ -72,6 +73,49 @@ public sealed class ZabbixClient : IZabbixClient, IDisposable
 
     public async Task<JsonNode> CallAsync(string method, JsonNode parameters, CancellationToken ct = default, bool anonymous = false)
     {
+        var json = JsonNode.Parse(await PostAsync(method, parameters, ct, anonymous)) ?? throw new ZabbixApiException("Resposta vazia do servidor.");
+        if (json["error"] is { } error)
+            throw new ZabbixApiException($"{method}: {error["message"]} {error["data"]}".Trim());
+        return json["result"] ?? throw new ZabbixApiException($"{method}: resposta sem resultado.");
+    }
+
+    readonly Dictionary<string, (string Text, int Cut, object Result)> _polled = [];
+
+    /// <summary>
+    /// A polled call read with JsonDocument, far lighter than JsonNode on the large lists in the WebAssembly build. When the answer is
+    /// identical to the previous poll (the usual case; only the trailing request id differs) the parsed result is reused, skipping the parse.
+    /// </summary>
+    async Task<T> PollAsync<T>(string method, JsonNode parameters, Func<JsonElement, T> read, CancellationToken ct) where T : class
+    {
+        var text = await PostAsync(method, parameters, ct, anonymous: false);
+        var cut = text.LastIndexOf("\"id\"", StringComparison.Ordinal);
+        if (cut < 0) cut = text.Length;
+        if (_polled.TryGetValue(method, out var last) && last.Cut == cut && text.AsSpan(0, cut).SequenceEqual(last.Text.AsSpan(0, cut)))
+            return (T)last.Result;
+
+        using var doc = JsonDocument.Parse(text);
+        var value = read(ResultOf(method, doc));
+        _polled[method] = (text, cut, value);
+        return value;
+    }
+
+    static JsonElement ResultOf(string method, JsonDocument doc)
+    {
+        if (doc.RootElement.TryGetProperty("error", out var error))
+            throw new ZabbixApiException($"{method}: {error.Text("message")} {error.Text("data")}".Trim());
+        return doc.RootElement.TryGetProperty("result", out var result)
+            ? result
+            : throw new ZabbixApiException($"{method}: resposta sem resultado.");
+    }
+
+    async Task<string> PostAsync(string method, JsonNode parameters, CancellationToken ct, bool anonymous)
+    {
+        using var response = await SendAsync(method, parameters, ct, anonymous);
+        return await response.Content.ReadAsStringAsync(ct);
+    }
+
+    async Task<HttpResponseMessage> SendAsync(string method, JsonNode parameters, CancellationToken ct, bool anonymous)
+    {
         var body = new JsonObject
         {
             ["jsonrpc"] = "2.0",
@@ -87,12 +131,9 @@ public sealed class ZabbixClient : IZabbixClient, IDisposable
         if (!anonymous && _token != null && UsesBearer)
             request.Headers.Authorization = new("Bearer", _token);
 
-        using var response = await _http.SendAsync(request, ct);
+        var response = await _http.SendAsync(request, ct);
         response.EnsureSuccessStatusCode();
-        var json = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct)) ?? throw new ZabbixApiException("Resposta vazia do servidor.");
-        if (json["error"] is { } error)
-            throw new ZabbixApiException($"{method}: {error["message"]} {error["data"]}".Trim());
-        return json["result"] ?? throw new ZabbixApiException($"{method}: resposta sem resultado.");
+        return response;
     }
 
     public async Task<IReadOnlyList<MapSummary>> GetMapsAsync(CancellationToken ct = default)
@@ -138,48 +179,90 @@ public sealed class ZabbixClient : IZabbixClient, IDisposable
 
     public async Task<IReadOnlyList<HostGroupInfo>> GetHostGroupsAsync(CancellationToken ct = default)
     {
-        var result = await CallAsync("hostgroup.get", new JsonObject
+        return await PollAsync("hostgroup.get", new JsonObject
         {
-            ["output"] = "extend",
+            ["output"] = new JsonArray("groupid", "name"),
             ["selectHosts"] = new JsonArray("hostid"),
             ["sortfield"] = "name",
-        }, ct);
-        return result.AsArray()
-            .Select(g => new HostGroupInfo(g.Str("groupid"), g.Str("name"), g!["hosts"]?.AsArray().Select(h => h.Str("hostid")).ToList() ?? []))
-            .Where(g => g.HostIds.Count > 0)
-            .ToList();
+        }, ReadGroups, ct);
+    }
+
+    static IReadOnlyList<HostGroupInfo> ReadGroups(JsonElement result)
+    {
+        var groups = new List<HostGroupInfo>();
+        foreach (var g in result.EnumerateArray())
+        {
+            var hostIds = new List<string>();
+            if (g.TryGetProperty("hosts", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
+                foreach (var h in hosts.EnumerateArray()) hostIds.Add(h.Text("hostid"));
+            if (hostIds.Count > 0) groups.Add(new HostGroupInfo(g.Text("groupid"), g.Text("name"), hostIds));
+        }
+        return groups;
     }
 
     public async Task<IReadOnlyList<HostInfo>> GetHostsAsync(CancellationToken ct = default)
     {
-        var result = await CallAsync("host.get", new JsonObject { ["output"] = "extend", ["selectInterfaces"] = "extend", ["sortfield"] = "name" }, ct);
-        return result.AsArray().Select(h =>
-        {
-            var interfaces = h!["interfaces"]?.AsArray() ?? [];
-            var main = interfaces.FirstOrDefault(i => i.Str("main") == "1") ?? interfaces.FirstOrDefault();
-            var ip = main?.Str("useip") == "0" ? main.Str("dns") : main?.Str("ip") ?? "";
-            return new HostInfo(h.Str("hostid"), h.Str("host"), h.Str("name") is { Length: > 0 } n ? n : h.Str("host"), ip,
-                h.Str("status") == "0", IsUnavailable(h));
-        }).ToList();
+        // Only the fields the app reads. host.get with output=extend returns dozens per host, and this list is polled.
+        var output = UsesInterfaceAvailability
+            ? new JsonArray("hostid", "host", "name", "status")
+            : new JsonArray("hostid", "host", "name", "status", "available", "snmp_available", "ipmi_available", "jmx_available");
+        var interfaces = UsesInterfaceAvailability
+            ? new JsonArray("main", "useip", "ip", "dns", "available")
+            : new JsonArray("main", "useip", "ip", "dns");
+        return await PollAsync("host.get", new JsonObject { ["output"] = output, ["selectInterfaces"] = interfaces, ["sortfield"] = "name" }, ReadHosts, ct);
     }
 
-    bool IsUnavailable(JsonNode? host)
+    IReadOnlyList<HostInfo> ReadHosts(JsonElement result)
     {
-        if (UsesInterfaceAvailability)
+        var hosts = new List<HostInfo>();
+        foreach (var h in result.EnumerateArray())
         {
-            var states = host!["interfaces"]?.AsArray().Select(i => i.Str("available")).Where(a => a != "0").ToList() ?? [];
-            return states.Count > 0 && states.All(a => a == "2");
+            // One pass over the properties: a lookup per field rescans the object, which adds up over thousands of hosts.
+            string id = "", host = "", name = "", status = "", ip = "";
+            var legacy = new string?[4];
+            var states = new List<string>();
+            JsonElement? first = null, main = null;
+            foreach (var p in h.EnumerateObject())
+            {
+                switch (p.Name)
+                {
+                    case "hostid": id = p.Value.AsText(); break;
+                    case "host": host = p.Value.AsText(); break;
+                    case "name": name = p.Value.AsText(); break;
+                    case "status": status = p.Value.AsText(); break;
+                    case "available": legacy[0] = p.Value.AsText(); break;
+                    case "snmp_available": legacy[1] = p.Value.AsText(); break;
+                    case "ipmi_available": legacy[2] = p.Value.AsText(); break;
+                    case "jmx_available": legacy[3] = p.Value.AsText(); break;
+                    case "interfaces" when p.Value.ValueKind == JsonValueKind.Array:
+                        foreach (var i in p.Value.EnumerateArray())
+                        {
+                            first ??= i;
+                            if (main == null && i.Text("main") == "1") main = i;
+                            if (UsesInterfaceAvailability && i.Text("available") != "0") states.Add(i.Text("available"));
+                        }
+                        break;
+                }
+            }
+            main ??= first;
+            if (main is { } m) ip = m.Text("useip") == "0" ? m.Text("dns") : m.Text("ip");
+            hosts.Add(new HostInfo(id, host, name.Length > 0 ? name : host, ip, status == "0", IsUnavailable(legacy, states)));
         }
-        var legacy = new[] { "available", "snmp_available", "ipmi_available", "jmx_available" }
-            .Select(host.Str).Where(a => a is "1" or "2").ToList();
+        return hosts;
+    }
+
+    bool IsUnavailable(string?[] legacyStates, List<string> interfaceStates)
+    {
+        if (UsesInterfaceAvailability) return interfaceStates.Count > 0 && interfaceStates.All(a => a == "2");
+        var legacy = legacyStates.Where(a => a is "1" or "2").ToList();
         return legacy.Count > 0 && legacy.All(a => a == "2");
     }
 
     public async Task<IReadOnlyList<TriggerInfo>> GetActiveTriggersAsync(CancellationToken ct = default)
     {
-        var result = await CallAsync("trigger.get", new JsonObject
+        return await PollAsync("trigger.get", new JsonObject
         {
-            ["output"] = "extend",
+            ["output"] = new JsonArray("triggerid", "description", "priority", "lastchange"),
             ["monitored"] = true,
             ["skipDependent"] = true,
             ["expandDescription"] = true,
@@ -187,11 +270,21 @@ public sealed class ZabbixClient : IZabbixClient, IDisposable
             ["selectHosts"] = new JsonArray("hostid"),
             ["sortfield"] = "priority",
             ["sortorder"] = "DESC",
-        }, ct);
-        return result.AsArray().Select(t => new TriggerInfo(
-            t.Str("triggerid"), t.Str("description"), t.Int("priority"),
-            DateTimeOffset.FromUnixTimeSeconds(t.Int("lastchange")),
-            t!["hosts"]?.AsArray().Select(h => h.Str("hostid")).ToList() ?? [])).ToList();
+        }, ReadTriggers, ct);
+    }
+
+    static IReadOnlyList<TriggerInfo> ReadTriggers(JsonElement result)
+    {
+        var triggers = new List<TriggerInfo>();
+        foreach (var t in result.EnumerateArray())
+        {
+            var hostIds = new List<string>();
+            if (t.TryGetProperty("hosts", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
+                foreach (var h in hosts.EnumerateArray()) hostIds.Add(h.Text("hostid"));
+            triggers.Add(new TriggerInfo(t.Text("triggerid"), t.Text("description"), t.Int("priority"),
+                DateTimeOffset.FromUnixTimeSeconds(t.Int("lastchange")), hostIds));
+        }
+        return triggers;
     }
 
     public async Task<IReadOnlyList<ItemInfo>> GetItemsAsync(IEnumerable<string> hostIds, string? keySearch = null, CancellationToken ct = default)
@@ -221,23 +314,52 @@ public sealed class ZabbixClient : IZabbixClient, IDisposable
         // 5.4 replaced applications with tags and moved value maps onto the item.
         if (UsesExpressionMacros)
         {
-            query["selectTags"] = "extend";
-            query["selectValueMap"] = "extend";
+            query["selectTags"] = new JsonArray("tag", "value");
+            query["selectValueMap"] = new JsonArray("mappings");
         }
         else query["selectApplications"] = new JsonArray("name");
 
-        var result = await CallAsync("item.get", query, ct);
-        return result.AsArray().Select(i =>
+        // A core router has thousands of items: read them with JsonDocument, and in slices, so the single-threaded
+        // WebAssembly build keeps painting and answering the mouse meanwhile.
+        // Parsed straight from the bytes: going through a string would transcode megabytes twice.
+        using var response = await SendAsync("item.get", query, ct, anonymous: false);
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        var result = ResultOf("item.get", doc);
+        var items = new List<HostItem>(result.GetArrayLength());
+        var tagCache = new Dictionary<(string, string), ItemTag>();
+        var valueMaps = new Dictionary<string, Dictionary<string, string>>();
+        var noValueMap = new Dictionary<string, string>();
+
+        ItemTag Tag(string name, string value) =>
+            tagCache.TryGetValue((name, value), out var tag) ? tag : tagCache[(name, value)] = new ItemTag(name, value);
+
+        foreach (var i in result.EnumerateArray())
         {
-            var tags = UsesExpressionMacros
-                ? i!["tags"]?.AsArray().Select(t => new ItemTag(t.Str("tag"), t.Str("value"))).ToList() ?? []
-                : i!["applications"]?.AsArray().Select(a => new ItemTag("component", a.Str("name"))).ToList() ?? [];
-            var valueMap = (i["valuemap"] as JsonObject)?["mappings"]?.AsArray()
-                .GroupBy(m => m.Str("value")).ToDictionary(g => g.Key, g => g.First().Str("newvalue")) ?? [];
+            if (items.Count % 100 == 99) await Task.Delay(1, ct);
+
+            var tags = new List<ItemTag>();
+            if (i.TryGetProperty(UsesExpressionMacros ? "tags" : "applications", out var list) && list.ValueKind == JsonValueKind.Array)
+                foreach (var t in list.EnumerateArray())
+                    tags.Add(UsesExpressionMacros ? Tag(t.Text("tag"), t.Text("value")) : Tag("component", t.Text("name")));
+
+            var valueMap = noValueMap;
+            // Items without a value map answer with an empty array instead of an object.
+            if (i.TryGetProperty("valuemap", out var map) && map.ValueKind == JsonValueKind.Object &&
+                map.TryGetProperty("mappings", out var mappings) && mappings.ValueKind == JsonValueKind.Array)
+            {
+                var raw = mappings.GetRawText();
+                if (!valueMaps.TryGetValue(raw, out valueMap))
+                {
+                    valueMap = valueMaps[raw] = new Dictionary<string, string>();
+                    foreach (var m in mappings.EnumerateArray()) valueMap.TryAdd(m.Text("value"), m.Text("newvalue"));
+                }
+            }
+
             var clock = i.Int("lastclock");
-            return new HostItem(i.Str("itemid"), i.Str("name"), i.Str("key_"), i.Str("lastvalue"), i.Str("prevvalue"),
-                clock > 0 ? DateTimeOffset.FromUnixTimeSeconds(clock) : null, i.Str("units"), i.Int("value_type"), tags, valueMap);
-        }).ToList();
+            items.Add(new HostItem(i.Text("itemid"), i.Text("name"), i.Text("key_"), i.Text("lastvalue"), i.Text("prevvalue"),
+                clock > 0 ? DateTimeOffset.FromUnixTimeSeconds(clock) : null, i.Text("units"), i.Int("value_type"), tags, valueMap));
+        }
+        return items;
     }
 
     /// <summary>Raw history up to a day; hourly trend averages beyond that, as the Zabbix graphs do.</summary>
@@ -279,4 +401,13 @@ static class JsonExt
 {
     public static string Str(this JsonNode? node, string key) => node?[key]?.ToString() ?? "";
     public static int Int(this JsonNode? node, string key) => int.TryParse(node.Str(key), out var v) ? v : 0;
+
+    /// <summary>String or number property as text, "" when missing: the JsonElement counterpart of <see cref="Str"/>.</summary>
+    public static string Text(this JsonElement element, string key) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out var v)
+            ? v.ValueKind switch { JsonValueKind.String => v.GetString() ?? "", JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => v.GetRawText(), _ => "" }
+            : "";
+    public static string AsText(this JsonElement v) =>
+        v.ValueKind switch { JsonValueKind.String => v.GetString() ?? "", JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => v.GetRawText(), _ => "" };
+    public static int Int(this JsonElement element, string key) => int.TryParse(element.Text(key), out var v) ? v : 0;
 }

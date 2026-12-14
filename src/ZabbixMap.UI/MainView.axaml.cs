@@ -32,6 +32,8 @@ public partial class MainView : UserControl
     bool _started;
     int _searchIndex;
     string _treeSignature = "";
+    string _problemsSignature = "";
+    object? _lastHosts, _lastGroups, _lastTriggers;
 
     public event Action<int>? DownCountChanged;
     public event Action<string>? TitleChanged;
@@ -53,7 +55,7 @@ public partial class MainView : UserControl
         _roots.Add(_mapsNode);
         _roots.Add(_groupsNode);
         _roots.Add(_problemsNode);
-        Tree.ItemsSource = _roots;
+        RefreshTree();
         Overview.Canvas = Canvas;
         ZoomBox.ItemsSource = new[] { "25%", "50%", "75%", "100%", "150%", "200%" };
 
@@ -90,8 +92,10 @@ public partial class MainView : UserControl
         {
             _searchIndex = 0;
             RebuildHostTree(force: true);
+            RefreshTree();
         };
 
+        Tree.KeyDown += OnTreeKeyDown;
         Tree.DoubleTapped += async (_, _) => await GuardAsync(ActivateTreeSelectionAsync);
         Tree.ContextRequested += OnTreeContext;
         Tree.AddHandler(PointerPressedEvent, OnTreePointerPressed, RoutingStrategies.Tunnel);
@@ -167,21 +171,30 @@ public partial class MainView : UserControl
 
     async Task ShowConnectionAsync(string? error)
     {
-        while (true)
+        _failedInput = null;
+        try
         {
-            var input = await AskConnection(error);
-            if (input == null) return;
-            try
+            while (true)
             {
-                await ConnectAndSaveAsync(input);
-                return;
-            }
-            catch (Exception e) when (IsConnectionError(e))
-            {
-                error = e.Message;
+                var input = await AskConnection(error);
+                if (input == null) return;
+                try
+                {
+                    await ConnectAndSaveAsync(input);
+                    return;
+                }
+                catch (Exception e) when (IsConnectionError(e))
+                {
+                    error = e.Message;
+                    _failedInput = input;
+                }
             }
         }
+        finally { _failedInput = null; }
     }
+
+    /// <summary>What the user typed in the attempt that just failed, so the dialog reopens filled in.</summary>
+    ConnectionInput? _failedInput;
 
     /// <summary>Connects and stores the credential: the API token, or the session a password login returns. The password itself is never stored.</summary>
     public async Task ConnectAndSaveAsync(ConnectionInput input)
@@ -216,7 +229,7 @@ public partial class MainView : UserControl
     async Task<ConnectionInput?> AskConnectionAsync(string? error)
     {
         var savedToken = _settings.Url == "" || _settings.SessionLogin ? "" : await Secrets.GetAsync(_settings.Url) ?? "";
-        return await Dialogs.ConnectionAsync(this, _settings, savedToken, error);
+        return await Dialogs.ConnectionAsync(this, _settings, savedToken, error, _failedInput);
     }
 
     public async Task AttachAsync(IZabbixClient client)
@@ -237,6 +250,7 @@ public partial class MainView : UserControl
         var maps = await _client.GetMapsAsync();
         _mapsNode.Children.Clear();
         foreach (var map in maps) _mapsNode.Children.Add(new TreeNode(TreeNodeKind.Map, map.Name, map.Id));
+        RefreshTree();
     }
 
     public async Task RefreshAsync()
@@ -250,15 +264,22 @@ public partial class MainView : UserControl
             var triggersTask = _client.GetActiveTriggersAsync();
             await Task.WhenAll(hostsTask, groupsTask, triggersTask);
 
+            // The client hands back the same lists when the server's answer did not change, so a reference check tells us nothing moved.
+            var changed = !ReferenceEquals(hostsTask.Result, _lastHosts) || !ReferenceEquals(groupsTask.Result, _lastGroups) || !ReferenceEquals(triggersTask.Result, _lastTriggers);
+            (_lastHosts, _lastGroups, _lastTriggers) = (hostsTask.Result, groupsTask.Result, triggersTask.Result);
             var snapshot = new MonitoringSnapshot(hostsTask.Result, groupsTask.Result, triggersTask.Result);
             _groups = groupsTask.Result;
             await LoadReferencedItemsAsync(snapshot);
             _snapshot = snapshot;
             Canvas.SetSnapshot(snapshot);
             Overview.InvalidateVisual();
-            RebuildHostTree();
-            UpdateProblems(snapshot);
-            ReportOutages(snapshot);
+            if (changed)
+            {
+                RebuildHostTree();
+                UpdateProblems(snapshot);
+                RefreshTree();
+                ReportOutages(snapshot);
+            }
             StatusText.Text = $"conectado a {_client.BaseUrl}{Version()} · atualizado às {DateTime.Now:HH:mm:ss}";
         }
         catch (Exception e) when (e is ZabbixApiException or HttpRequestException or TaskCanceledException)
@@ -349,11 +370,24 @@ public partial class MainView : UserControl
         filter == "" || host.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
         host.Host.Contains(filter, StringComparison.OrdinalIgnoreCase) || host.Ip.Contains(filter, StringComparison.OrdinalIgnoreCase);
 
-    static IBrush DotBrush(ElementStatus status) => new SolidColorBrush(MapCanvas.HealthColor(status));
+    // One brush per color: a new brush on every poll would change Dot on every row and redraw them all.
+    static readonly Dictionary<Color, IBrush> DotBrushes = [];
+
+    static IBrush DotBrush(ElementStatus status)
+    {
+        var color = MapCanvas.HealthColor(status);
+        if (!DotBrushes.TryGetValue(color, out var brush)) DotBrushes[color] = brush = new Avalonia.Media.Immutable.ImmutableSolidColorBrush(color);
+        return brush;
+    }
 
     void UpdateProblems(MonitoringSnapshot snapshot)
     {
         _problemsNode.Title = $"Problemas ({snapshot.Triggers.Count})";
+        // Rebuilding up to 500 nodes on every poll also drops the selection, so skip it when nothing changed.
+        var signature = string.Join('|', snapshot.Triggers.Take(500).Select(t => $"{t.Id}:{t.Severity}:{t.HostIds.FirstOrDefault()}"))
+            + "#" + string.Join(',', snapshot.Triggers.Take(500).Select(t => snapshot.Hosts.GetValueOrDefault(t.HostIds.FirstOrDefault() ?? "")?.Name));
+        if (signature == _problemsSignature) return;
+        _problemsSignature = signature;
         _problemsNode.Children.Clear();
         foreach (var trigger in snapshot.Triggers.Take(500))
         {
@@ -482,6 +516,47 @@ public partial class MainView : UserControl
             case TreeNode { Kind: TreeNodeKind.Host or TreeNodeKind.Problem } host:
                 FocusHost(host.Id);
                 break;
+            case TreeNode node:
+                Toggle(node);
+                break;
+        }
+    }
+
+    List<TreeNode> _flat = [];
+
+    /// <summary>Flattens the expanded nodes into the virtualized list, keeping the selection. Skips the reset when the visible rows did not change.</summary>
+    void RefreshTree()
+    {
+        var flat = new List<TreeNode>();
+        void Walk(TreeNode node, int depth)
+        {
+            node.Place(depth);
+            flat.Add(node);
+            if (!node.IsExpanded) return;
+            foreach (var child in node.Children) Walk(child, depth + 1);
+        }
+        foreach (var root in _roots) Walk(root, 0);
+        if (flat.SequenceEqual(_flat)) return;
+        var selected = Tree.SelectedItem as TreeNode;
+        _flat = flat;
+        Tree.ItemsSource = flat;
+        if (selected != null && flat.Contains(selected)) Tree.SelectedItem = selected;
+    }
+
+    void Toggle(TreeNode node)
+    {
+        if (node.Children.Count == 0) return;
+        node.IsExpanded = !node.IsExpanded;
+        RefreshTree();
+    }
+
+    void OnTreeKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (Tree.SelectedItem is not TreeNode { Children.Count: > 0 } node) return;
+        if (e.Key == Key.Right && !node.IsExpanded || e.Key == Key.Left && node.IsExpanded)
+        {
+            Toggle(node);
+            e.Handled = true;
         }
     }
 
@@ -616,6 +691,12 @@ public partial class MainView : UserControl
     void OnTreePointerPressed(object? sender, PointerPressedEventArgs e)
     {
         _treePressNode = (e.Source as Control)?.DataContext as TreeNode;
+        if (e.Source is Control { Name: "Expander" } && _treePressNode != null)
+        {
+            Toggle(_treePressNode);
+            e.Handled = true;
+            return;
+        }
         _treePress = e;
         _treePressPoint = e.GetPosition(Tree);
     }

@@ -122,7 +122,7 @@ public class HostSummaryTests
             """)!);
         var items = await client.GetHostItemsAsync("10");
         var query = server.Last("item.get")["params"]!;
-        Assert.Equal("extend", query["selectTags"]!.ToString());
+        Assert.Equal(["tag", "value"], query["selectTags"]!.AsArray().Select(f => f!.ToString()));
         Assert.Null(query["selectApplications"]);
         Assert.Equal("ether1", items[0].Tag("interface"));
         Assert.Equal("up (1)", items[0].DisplayValue);
