@@ -1,0 +1,53 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "build-app",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["build", "${workspaceFolder}/src/ZabbixMap.App/ZabbixMap.App.csproj", "-c", "Debug"],
+      "problemMatcher": "$msCompile",
+      "group": "build"
+    },
+    {
+      "label": "serve-browser",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["run", "--project", "${workspaceFolder}/src/ZabbixMap.Browser"],
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "csharp",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^\\s*(.+)\\((\\d+),(\\d+)\\):\\s+(error|warning)\\s+(\\w+):\\s+(.*)$",
+          "file": 1, "line": 2, "column": 3, "severity": 4, "code": 5, "message": 6
+        },
+        "background": { "activeOnStart": true, "beginsPattern": "^WasmAppHost ", "endsPattern": "App url:" }
+      },
+      "presentation": { "panel": "dedicated", "reveal": "silent" }
+    },
+    {
+      "label": "stop-browser-server",
+      "type": "shell",
+      "command": "echo ${input:terminateServer}",
+      "presentation": { "reveal": "never" }
+    },
+    {
+      "label": "cors-proxy",
+      "type": "process",
+      "command": "dotnet",
+      "args": ["run", "--project", "${workspaceFolder}/dev/CorsProxy", "--", "${input:zabbixUrl}", "${input:proxyFlags}"],
+      "isBackground": true,
+      "problemMatcher": {
+        "pattern": { "regexp": "^$" },
+        "background": { "activeOnStart": true, "beginsPattern": ".", "endsPattern": "." }
+      },
+      "presentation": { "panel": "dedicated", "reveal": "silent" }
+    }
+  ],
+  "inputs": [
+    { "id": "terminateServer", "type": "command", "command": "workbench.action.tasks.terminate", "args": "serve-browser" },
+    { "id": "zabbixUrl", "type": "promptString", "description": "URL do Zabbix repassada pelo proxy", "default": "http://localhost:8088" },
+    { "id": "proxyFlags", "type": "pickString", "description": "Opções do proxy", "options": ["", "--ignorar-certificado"], "default": "" }
+  ]
+}

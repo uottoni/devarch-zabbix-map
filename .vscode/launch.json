@@ -1,0 +1,36 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "App desktop",
+      "type": "coreclr",
+      "request": "launch",
+      "preLaunchTask": "build-app",
+      "program": "${workspaceFolder}/src/ZabbixMap.App/bin/Debug/net10.0/ZabbixMap.dll",
+      "cwd": "${workspaceFolder}/src/ZabbixMap.App",
+      "console": "internalConsole",
+      "stopAtEntry": false
+    },
+    {
+      "name": "App WebAssembly (Chrome)",
+      "type": "chrome",
+      "request": "launch",
+      "preLaunchTask": "serve-browser",
+      "postDebugTask": "stop-browser-server",
+      "url": "http://localhost:5235",
+      "webRoot": "${workspaceFolder}",
+      "inspectUri": "{wsProtocol}://{url.hostname}:{url.port}/_framework/debug/ws-proxy?browser={browserInspectUri}",
+      "timeout": 60000,
+      "runtimeExecutable": "/usr/bin/google-chrome-stable",
+      "userDataDir": "${workspaceFolder}/.vscode/chrome-debug-profile"
+    }
+  ],
+  "compounds": [
+    {
+      "name": "App WebAssembly + proxy CORS",
+      "configurations": ["App WebAssembly (Chrome)"],
+      "preLaunchTask": "cors-proxy",
+      "stopAll": true
+    }
+  ]
+}

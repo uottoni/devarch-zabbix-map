@@ -51,13 +51,13 @@ public static class Dialogs
         return await window.ShowDialog<string?>(owner);
     }
 
-    public static async Task<ConnectionInput?> ConnectionAsync(Control owner, Settings settings, string savedToken, string? error)
+    public static async Task<ConnectionInput?> ConnectionAsync(Control owner, Settings settings, string savedToken, string? error, ConnectionInput? previous = null)
     {
-        var url = new TextBox { Text = settings.Url, PlaceholderText = "https://zabbix.exemplo.com" };
-        var token = new TextBox { Text = savedToken, PasswordChar = '•', PlaceholderText = "Recomendado (Zabbix 5.4+)" };
-        var user = new TextBox { Text = settings.User };
-        var password = new TextBox { PasswordChar = '•', PlaceholderText = "Não é salva; a sessão fica no cofre do sistema" };
-        var ignore = new CheckBox { Content = "Ignorar erros de certificado TLS (somente em rede confiável)", IsChecked = settings.IgnoreCertificateErrors };
+        var url = new TextBox { Text = previous?.Url ?? settings.Url, PlaceholderText = "https://zabbix.exemplo.com" };
+        var token = new TextBox { Text = previous?.Token ?? savedToken, PasswordChar = '•', PlaceholderText = "Recomendado (Zabbix 5.4+)" };
+        var user = new TextBox { Text = previous?.User ?? settings.User };
+        var password = new TextBox { Text = previous?.Password ?? "", PasswordChar = '•', PlaceholderText = "Não é salva; a sessão fica no cofre do sistema" };
+        var ignore = new CheckBox { Content = "Ignorar erros de certificado TLS (somente em rede confiável)", IsChecked = previous?.IgnoreCertificateErrors ?? settings.IgnoreCertificateErrors };
         var body = new StackPanel { Spacing = 4 };
         if (error != null) body.Children.Add(new TextBlock { Text = error, Foreground = Avalonia.Media.Brushes.Firebrick, TextWrapping = Avalonia.Media.TextWrapping.Wrap });
         body.Children.Add(new TextBlock { Text = "URL do Zabbix" });
