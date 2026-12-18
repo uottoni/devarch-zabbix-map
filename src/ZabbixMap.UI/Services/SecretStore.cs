@@ -17,7 +17,7 @@ public static class SecretStores
 {
     public static ISecretStore CreateDefault()
     {
-        if (OperatingSystem.IsBrowser()) return new MemorySecretStore();
+        if (OperatingSystem.IsBrowser()) return Settings.BrowserStore is { } store ? new KeyValueSecretStore(store) : new MemorySecretStore();
         var file = new FileSecretStore(Path.Combine(Settings.Directory, "secrets.json"), protect: OperatingSystem.IsWindows());
         if (OperatingSystem.IsLinux()) return new CommandSecretStore(file, SecretToolCommands);
         if (OperatingSystem.IsMacOS()) return new CommandSecretStore(file, KeychainCommands);
@@ -47,7 +47,27 @@ public sealed record CommandSet(
     Func<string, (string[] Args, bool SecretOnStdin)> Store,
     Func<string, string[]> Clear);
 
-/// <summary>Session-only store, for the browser and tests.</summary>
+/// <summary>Browser store: plain text in the page's localStorage, so it is only as private as that browser profile.</summary>
+public sealed class KeyValueSecretStore(IKeyValueStore store) : ISecretStore
+{
+    const string Prefix = "zabbixmap.secret:";
+
+    public Task<string?> GetAsync(string account) => Task.FromResult(store.Get(Prefix + account));
+
+    public Task SetAsync(string account, string secret)
+    {
+        store.Set(Prefix + account, secret);
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteAsync(string account)
+    {
+        store.Remove(Prefix + account);
+        return Task.CompletedTask;
+    }
+}
+
+/// <summary>Session-only store, for tests and a browser without storage.</summary>
 public sealed class MemorySecretStore : ISecretStore
 {
     public Dictionary<string, string> Values { get; } = [];
