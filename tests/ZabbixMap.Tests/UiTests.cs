@@ -116,6 +116,71 @@ public class UiTests
     }
 
     [AvaloniaFact]
+    public async Task PlaceHost_DropsItWhereTheMapIsClicked()
+    {
+        var client = Network();
+        client.Hosts.Add(new("7", "NEW_01", "NEW_01", "10.0.0.7", true, false));
+        var window = await Open(client);
+        Find<ToggleButton>(window, "EditToggle").IsChecked = true;
+        var canvas = Find<MapCanvas>(window, "Canvas");
+        var before = canvas.Map!.Elements.Count;
+
+        await window.View.PlaceHostAsync("7");
+        Assert.True(canvas.IsPlacing);
+        Assert.Equal(before, canvas.Map.Elements.Count);
+
+        var click = canvas.TranslatePoint(new Point(300, 250), TopLevel.GetTopLevel(canvas)!)!.Value;
+        window.MouseMove(click);
+        window.MouseDown(click, MouseButton.Left);
+        window.MouseUp(click, MouseButton.Left);
+        Dispatcher.UIThread.RunJobs();
+
+        var added = canvas.Map.Elements.Single(e => e.RefId == "7");
+        var world = canvas.ToWorld(new Point(300, 250));
+        Assert.Equal(world.X, added.X, 3);
+        Assert.Equal(world.Y, added.Y, 3);
+        Assert.False(canvas.IsPlacing);
+        Assert.True(canvas.Map.IsDirty);
+    }
+
+    [AvaloniaFact]
+    public async Task PlaceHost_AlreadyOnTheMap_AsksFirst()
+    {
+        var window = await Open(Network());
+        Find<ToggleButton>(window, "EditToggle").IsChecked = true;
+        var canvas = Find<MapCanvas>(window, "Canvas");
+        var asked = new List<string>();
+        var answer = false;
+        window.View.Confirm = (_, message) => { asked.Add(message); return Task.FromResult(answer); };
+
+        await window.View.PlaceHostAsync("1");
+        Assert.Single(asked);
+        Assert.Contains("ASBR_01", asked[0]);
+        Assert.False(canvas.IsPlacing);
+
+        answer = true;
+        await window.View.PlaceHostAsync("1");
+        Assert.True(canvas.IsPlacing);
+    }
+
+    [AvaloniaFact]
+    public async Task PlaceHost_EscapeCancels_AndNothingIsAdded()
+    {
+        var client = Network();
+        client.Hosts.Add(new("7", "NEW_01", "NEW_01", "10.0.0.7", true, false));
+        var window = await Open(client);
+        Find<ToggleButton>(window, "EditToggle").IsChecked = true;
+        var canvas = Find<MapCanvas>(window, "Canvas");
+        var before = canvas.Map!.Elements.Count;
+
+        await window.View.PlaceHostAsync("7");
+        window.KeyPressQwerty(PhysicalKey.Escape, RawInputModifiers.None);
+
+        Assert.False(canvas.IsPlacing);
+        Assert.Equal(before, canvas.Map.Elements.Count);
+    }
+
+    [AvaloniaFact]
     public async Task LinkMode_DrawsLink()
     {
         var window = await Open(Network());

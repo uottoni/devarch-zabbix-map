@@ -34,7 +34,7 @@
           <Button x:Name="DeleteMapButton" Content="Excluir mapa" />
           <Separator Width="8" Background="Transparent" />
           <ToggleButton x:Name="EditToggle" Content="Editar" ToolTip.Tip="Destrava o mapa para edição" />
-          <Button x:Name="AddHostButton" Content="+ Host" ToolTip.Tip="Adiciona o host selecionado na árvore (ou arraste-o para o mapa)" />
+          <Button x:Name="AddHostButton" Content="+ Host" ToolTip.Tip="Adiciona o host selecionado na árvore: clique no mapa para posicioná-lo (ou arraste-o da lista para o mapa)" />
           <ToggleButton x:Name="LinkToggle" Content="Ligar" ToolTip.Tip="Arraste de um elemento até outro para criar um link" />
           <Button x:Name="DeleteButton" Content="Remover" ToolTip.Tip="Remove a seleção (Del)" />
           <Button x:Name="SaveButton" Content="Salvar" ToolTip.Tip="Grava o mapa no Zabbix (Ctrl+S)" />

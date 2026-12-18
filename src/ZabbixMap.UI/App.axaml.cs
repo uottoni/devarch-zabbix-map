@@ -25,7 +25,7 @@ public partial class App : Application
         else if (ApplicationLifetime is ISingleViewApplicationLifetime singleView)
         {
             // Browser (WebAssembly): one view, no tray, credentials only in memory.
-            var view = new MainView(new Settings());
+            var view = new MainView(Settings.Load());
             singleView.MainView = view;
             view.Loaded += async (_, _) => await view.StartAsync();
         }

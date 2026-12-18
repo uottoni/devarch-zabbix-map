@@ -112,6 +112,52 @@ public class ConnectionTests
     }
 
     [AvaloniaFact]
+    public async Task PasswordLogin_KeepsThePassword_ForTheNextSession()
+    {
+        var h = new Harness();
+        await h.View(new Settings()).ConnectAndSaveAsync(new ConnectionInput(Url, "", "ulisses", "senha-secreta", false));
+        Assert.Equal("senha-secreta", h.Store.Values[Url + "#senha"]);
+        Assert.DoesNotContain("senha-secreta", File.ReadAllText(Settings.FilePath));
+
+        // Switching to an API token drops the stored password.
+        await h.View(new Settings()).ConnectAndSaveAsync(new ConnectionInput(Url, "token-api", "", "", false));
+        Assert.False(h.Store.Values.ContainsKey(Url + "#senha"));
+    }
+
+    [AvaloniaFact]
+    public async Task ExpiredSession_LogsInAgainWithTheSavedPassword()
+    {
+        var h = new Harness();
+        h.Store.Values[Url] = "sessao-velha";
+        h.Store.Values[Url + "#senha"] = "senha-secreta";
+        var view = h.View(new Settings { Url = Url, User = "ulisses", SessionLogin = true });
+        var calls = new List<string>();
+        view.Connect = input =>
+        {
+            calls.Add(input.Password != "" ? $"{input.User}:{input.Password}" : input.Token);
+            if (input.Token == "sessao-velha") throw new ZabbixApiException("Session terminated, re-login, please.");
+            return Task.FromResult<(IZabbixClient, string)>((h.Client, "sessao-nova"));
+        };
+        await view.StartAsync();
+
+        Assert.Equal(["sessao-velha", "ulisses:senha-secreta"], calls);
+        Assert.Empty(h.Asked);
+        Assert.Equal("sessao-nova", h.Store.Values[Url]);
+    }
+
+    [AvaloniaFact]
+    public async Task SavedPasswordRejected_AsksAgainWithTheServerMessage()
+    {
+        var h = new Harness();
+        h.Store.Values[Url + "#senha"] = "senha-velha";
+        var view = h.View(new Settings { Url = Url, User = "ulisses", SessionLogin = true });
+        view.Connect = _ => throw new ZabbixApiException("Incorrect user name or password");
+        await view.StartAsync();
+
+        Assert.Contains("Incorrect", Assert.Single(h.Asked));
+    }
+
+    [AvaloniaFact]
     public async Task UnreachableServer_KeepsSavedCredential()
     {
         var h = new Harness { Failure = new HttpRequestException("Connection refused") };

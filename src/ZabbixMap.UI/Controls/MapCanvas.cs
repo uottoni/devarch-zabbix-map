@@ -30,6 +30,8 @@ public sealed class MapCanvas : Control
     MapElement? _linkSource;
     Point _pointer, _pressWorld, _rubberStart;
     bool _panning, _dragging, _rubber;
+    string? _placing;
+    bool _ghostVisible, _cancelledByRightClick;
 
     public double Zoom { get; private set; } = 1;
     public Point Offset { get; private set; }
@@ -47,6 +49,43 @@ public sealed class MapCanvas : Control
     public event Action? SelectionChanged;
     public event Action<MapElement>? ElementActivated;
     public event Action<MapElement, MapElement>? LinkDrawn;
+    /// <summary>A click while placing: where the new element goes, in world coordinates.</summary>
+    public event Action<Point>? Placed;
+    public event Action? PlacementCancelled;
+
+    public bool IsPlacing => _placing != null;
+
+    /// <summary>The next click on the map is the position of a new element; a ghost of it follows the pointer until then.</summary>
+    public void BeginPlacement(string label)
+    {
+        _placing = label;
+        _ghostVisible = false;
+        Cursor = new Cursor(StandardCursorType.Cross);
+        Focus();
+        InvalidateVisual();
+    }
+
+    public void CancelPlacement()
+    {
+        if (_placing == null) return;
+        EndPlacement();
+        PlacementCancelled?.Invoke();
+    }
+
+    void EndPlacement()
+    {
+        _placing = null;
+        Cursor = null;
+        InvalidateVisual();
+    }
+
+    /// <summary>True once after a right click cancelled a placement, so the context menu that follows the click can be skipped.</summary>
+    public bool TakeCancelledByRightClick()
+    {
+        var value = _cancelledByRightClick;
+        _cancelledByRightClick = false;
+        return value;
+    }
 
     public MapCanvas()
     {
@@ -56,6 +95,8 @@ public sealed class MapCanvas : Control
 
     public void SetMap(SysMap? map, IReadOnlyDictionary<string, SysMap>? submaps = null)
     {
+        _placing = null;
+        Cursor = null;
         _map = map;
         _submaps = submaps ?? new Dictionary<string, SysMap>();
         _selected.Clear();
@@ -209,7 +250,23 @@ public sealed class MapCanvas : Control
             var rect = new Rect(_rubberStart, _pointer).Normalize();
             context.DrawRectangle(SelectionFill, SelectionPen, rect);
         }
+        if (_placing != null && _ghostVisible) DrawGhost(context);
         if (_hover != null) DrawTooltip(context, _hover);
+    }
+
+    /// <summary>The node as it will look once placed, centered on the pointer.</summary>
+    void DrawGhost(DrawingContext context)
+    {
+        var text = Text(_placing!, 12, Brushes.Black);
+        var width = Math.Max(text.Width + 16, 48);
+        var height = Math.Max(text.Height + 8, 22);
+        using (context.PushTransform(Matrix.CreateTranslation(-_pointer.X, -_pointer.Y) * Matrix.CreateScale(Zoom, Zoom) * Matrix.CreateTranslation(_pointer.X, _pointer.Y)))
+        using (context.PushOpacity(0.75))
+        {
+            var rect = new Rect(_pointer.X - width / 2, _pointer.Y - height / 2, width, height);
+            context.DrawRectangle(new SolidColorBrush(Color.Parse("#CFE3FA")), new Pen(Brushes.DodgerBlue, 1.5, DashStyle.Dash), rect, 4, 4);
+            context.DrawText(text, new Point(rect.Center.X - text.Width / 2, rect.Center.Y - text.Height / 2));
+        }
     }
 
     void DrawLink(DrawingContext context, MapLink link, Rect view)
@@ -315,6 +372,23 @@ public sealed class MapCanvas : Control
         var point = e.GetCurrentPoint(this);
         _pointer = point.Position;
         var world = ToWorld(_pointer);
+
+        if (_placing != null)
+        {
+            if (point.Properties.IsLeftButtonPressed)
+            {
+                EndPlacement();
+                Placed?.Invoke(world);
+            }
+            else if (point.Properties.IsRightButtonPressed)
+            {
+                _cancelledByRightClick = true;
+                CancelPlacement();
+            }
+            e.Handled = true;
+            return;
+        }
+
         var element = ElementAt(world);
         var link = element == null ? LinkAt(world) : null;
 
@@ -396,6 +470,13 @@ public sealed class MapCanvas : Control
         _pointer = e.GetPosition(this);
         var world = ToWorld(_pointer);
 
+        if (_placing != null)
+        {
+            _ghostVisible = true;
+            InvalidateVisual();
+            return;
+        }
+
         if (_panning)
         {
             Offset += _pointer - previous;
@@ -459,6 +540,7 @@ public sealed class MapCanvas : Control
     {
         base.OnPointerExited(e);
         _hover = null;
+        _ghostVisible = false;
         InvalidateVisual();
     }
 

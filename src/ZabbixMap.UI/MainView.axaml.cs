@@ -51,6 +51,7 @@ public partial class MainView : UserControl
     {
         _settings = settings;
         AskConnection = AskConnectionAsync;
+        Confirm = (title, message) => Dialogs.ConfirmAsync(this, title, message);
         InitializeComponent();
         _roots.Add(_mapsNode);
         _roots.Add(_groupsNode);
@@ -112,6 +113,17 @@ public partial class MainView : UserControl
             UpdateTitle();
         };
         Canvas.ContextRequested += OnCanvasContext;
+        Canvas.Placed += world =>
+        {
+            var hostId = _placingHostId;
+            _placingHostId = null;
+            if (hostId != null) _ = GuardAsync(() => AddHostAsync(hostId, world));
+        };
+        Canvas.PlacementCancelled += () =>
+        {
+            _placingHostId = null;
+            StatusText.Text = "Posicionamento cancelado.";
+        };
         Canvas.AddHandler(DragDrop.DragOverEvent, (_, e) =>
         {
             e.DragEffects = e.DataTransfer.Contains(HostDragFormat) && EditToggle.IsChecked == true ? DragDropEffects.Copy : DragDropEffects.None;
@@ -121,7 +133,10 @@ public partial class MainView : UserControl
             if (e.DataTransfer.TryGetValue(HostDragFormat) is { } hostId && EditToggle.IsChecked == true)
             {
                 var world = Canvas.ToWorld(e.GetPosition(Canvas));
-                await GuardAsync(() => AddHostAsync(hostId, world));
+                await GuardAsync(async () =>
+                {
+                    if (await ConfirmNotDuplicateAsync(hostId)) await AddHostAsync(hostId, world);
+                });
             }
         });
 
@@ -143,28 +158,51 @@ public partial class MainView : UserControl
         }
 
         var secret = _settings.Url == "" ? null : await Secrets.GetAsync(_settings.Url);
-        if (secret == null)
+        string? error = null;
+        if (secret != null)
         {
-            await ShowConnectionAsync(null);
-            return;
+            try
+            {
+                var (client, _) = await Connect(new ConnectionInput(_settings.Url, secret, "", "", _settings.IgnoreCertificateErrors));
+                await AttachAsync(client);
+                if (_settings.LastMapId != "") await OpenMapAsync(_settings.LastMapId);
+                return;
+            }
+            catch (ZabbixApiException e)
+            {
+                // The server rejected the credential; an unreachable server keeps it for the next try.
+                await Secrets.DeleteAsync(_settings.Url);
+                error = _settings.SessionLogin ? "A sessão salva expirou. Entre novamente." : e.Message;
+            }
+            catch (Exception e) when (IsConnectionError(e))
+            {
+                await ShowConnectionAsync(e.Message);
+                return;
+            }
         }
-        try
+
+        // No session, or it expired: the saved user and password log in again without asking.
+        if (await SavedPasswordAsync() is { } password)
         {
-            var (client, _) = await Connect(new ConnectionInput(_settings.Url, secret, "", "", _settings.IgnoreCertificateErrors));
-            await AttachAsync(client);
-            if (_settings.LastMapId != "") await OpenMapAsync(_settings.LastMapId);
+            try
+            {
+                await ConnectAndSaveAsync(new ConnectionInput(_settings.Url, "", _settings.User, password, _settings.IgnoreCertificateErrors));
+                if (_settings.LastMapId != "") await OpenMapAsync(_settings.LastMapId);
+                return;
+            }
+            catch (Exception e) when (IsConnectionError(e))
+            {
+                error = e.Message;
+            }
         }
-        catch (ZabbixApiException e)
-        {
-            // The server rejected the credential; an unreachable server keeps it for the next try.
-            await Secrets.DeleteAsync(_settings.Url);
-            await ShowConnectionAsync(_settings.SessionLogin ? "A sessão salva expirou. Entre novamente." : e.Message);
-        }
-        catch (Exception e) when (IsConnectionError(e))
-        {
-            await ShowConnectionAsync(e.Message);
-        }
+        await ShowConnectionAsync(error);
     }
+
+    /// <summary>The password saved for the current server and user, or null.</summary>
+    async Task<string?> SavedPasswordAsync() =>
+        _settings.Url == "" || _settings.User == "" ? null : await Secrets.GetAsync(PasswordAccount(_settings.Url));
+
+    static string PasswordAccount(string url) => url + "#senha";
 
     static bool IsConnectionError(Exception e) =>
         e is ZabbixApiException or HttpRequestException or TaskCanceledException or FormatException or UriFormatException;
@@ -207,6 +245,9 @@ public partial class MainView : UserControl
         _settings.SessionLogin = input.Password != "";
         _settings.Save();
         await Secrets.SetAsync(client.BaseUrl, secret);
+        // The password is kept (in the OS keyring, or the browser profile) so an expired session logs in again by itself.
+        if (input.Password != "") await Secrets.SetAsync(PasswordAccount(client.BaseUrl), input.Password);
+        else await Secrets.DeleteAsync(PasswordAccount(client.BaseUrl));
         await AttachAsync(client);
     }
 
@@ -229,7 +270,7 @@ public partial class MainView : UserControl
     async Task<ConnectionInput?> AskConnectionAsync(string? error)
     {
         var savedToken = _settings.Url == "" || _settings.SessionLogin ? "" : await Secrets.GetAsync(_settings.Url) ?? "";
-        return await Dialogs.ConnectionAsync(this, _settings, savedToken, error, _failedInput);
+        return await Dialogs.ConnectionAsync(this, _settings, savedToken, error, _failedInput, await SavedPasswordAsync() ?? "");
     }
 
     public async Task AttachAsync(IZabbixClient client)
@@ -477,12 +518,36 @@ public partial class MainView : UserControl
         await ReloadMapListAsync();
     }
 
+    string? _placingHostId;
+
+    /// <summary>Asks for confirmation when the host is already on the map; true when it can be added.</summary>
+    async Task<bool> ConfirmNotDuplicateAsync(string hostId)
+    {
+        if (Canvas.Map is not { } map || !map.Elements.Any(e => e.Type == ElementType.Host && e.RefId == hostId)) return true;
+        var name = _snapshot?.Hosts.GetValueOrDefault(hostId)?.Name ?? hostId;
+        return await Confirm("Host já está no mapa", $"\"{name}\" já está neste mapa. Adicionar outra cópia?");
+    }
+
+    /// <summary>Asks before showing a dialog; replaceable so tests can answer without a window.</summary>
+    public Func<string, string, Task<bool>> Confirm { get; set; }
+
     async Task AddSelectedTreeHostAsync()
     {
         if (Tree.SelectedItem is TreeNode { Kind: TreeNodeKind.Host } node)
-            await AddHostAsync(node.Id, Canvas.WorldViewport.Center);
+            await PlaceHostAsync(node.Id);
         else
             StatusText.Text = "Selecione um host na árvore.";
+    }
+
+    /// <summary>Starts placing a host: the next click on the map decides where it goes.</summary>
+    public async Task PlaceHostAsync(string hostId)
+    {
+        if (_client == null || Canvas.Map == null || EditToggle.IsChecked != true) return;
+        if (!await ConfirmNotDuplicateAsync(hostId)) return;
+        var name = _snapshot?.Hosts.GetValueOrDefault(hostId)?.Name ?? hostId;
+        _placingHostId = hostId;
+        Canvas.BeginPlacement(name);
+        StatusText.Text = $"Clique no mapa para posicionar \"{name}\" · Esc cancela";
     }
 
     async Task AddHostAsync(string hostId, Point world)
@@ -614,6 +679,8 @@ public partial class MainView : UserControl
         var menu = new ContextMenu();
         menu.Items.Add(CreateMenuItem("Resumo do host…", () => { ShowHostSummary(node.Id); return Task.CompletedTask; }));
         menu.Items.Add(CreateMenuItem("Localizar no mapa", () => { FocusHost(node.Id); return Task.CompletedTask; }));
+        if (EditToggle.IsChecked == true && Canvas.Map != null)
+            menu.Items.Add(CreateMenuItem("Adicionar ao mapa", () => PlaceHostAsync(node.Id)));
         menu.Open(Tree);
         e.Handled = true;
     }
@@ -627,6 +694,7 @@ public partial class MainView : UserControl
 
     void OnCanvasContext(object? sender, ContextRequestedEventArgs e)
     {
+        if (Canvas.TakeCancelledByRightClick()) return;
         var menu = new ContextMenu();
         void Item(string text, Func<Task> action) =>
             menu.Items.Add(CreateMenuItem(text, action));
@@ -717,7 +785,11 @@ public partial class MainView : UserControl
         var editable = EditToggle.IsChecked == true;
         Canvas.Editable = editable;
         LinkToggle.IsEnabled = AddHostButton.IsEnabled = DeleteButton.IsEnabled = editable;
-        if (!editable) LinkToggle.IsChecked = false;
+        if (!editable)
+        {
+            LinkToggle.IsChecked = false;
+            Canvas.CancelPlacement();
+        }
     }
 
     void UpdateTitle()
@@ -750,6 +822,9 @@ public partial class MainView : UserControl
                 break;
             case Key.F5:
                 _ = RefreshAsync();
+                break;
+            case Key.Escape when Canvas.IsPlacing:
+                Canvas.CancelPlacement();
                 break;
             case Key.F when !typing:
                 Canvas.FitToView();

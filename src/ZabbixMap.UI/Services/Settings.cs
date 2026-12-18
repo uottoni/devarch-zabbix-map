@@ -3,9 +3,28 @@ using System.Text.Json.Serialization;
 
 namespace ZabbixMap.UI.Services;
 
+/// <summary>Source-generated JSON: the trimmed WebAssembly build cannot use reflection-based serialization.</summary>
+[JsonSerializable(typeof(Settings))]
+internal sealed partial class SettingsJson : JsonSerializerContext;
+
+/// <summary>Where the browser build keeps its data (the page's localStorage); the desktop uses files and the OS keyring.</summary>
+public interface IKeyValueStore
+{
+    string? Get(string key);
+    void Set(string key, string value);
+    void Remove(string key);
+}
+
 /// <summary>Persisted connection preferences. Credentials live in <see cref="ISecretStore"/>, never here.</summary>
 public sealed class Settings
 {
+    /// <summary>Offered in the connection dialog until a server has been saved.</summary>
+    public const string DefaultUrl = "https://zabbix.rznet.com.br";
+
+    /// <summary>Set by the browser host before the app starts.</summary>
+    public static IKeyValueStore? BrowserStore { get; set; }
+    const string BrowserKey = "zabbixmap.settings";
+
     public string Url { get; set; } = "";
     public string User { get; set; } = "";
     public bool IgnoreCertificateErrors { get; set; }
@@ -22,10 +41,20 @@ public sealed class Settings
 
     public static Settings Load()
     {
-        if (OperatingSystem.IsBrowser()) return new();
+        if (OperatingSystem.IsBrowser())
+        {
+            try
+            {
+                return BrowserStore?.Get(BrowserKey) is { } json ? JsonSerializer.Deserialize(json, SettingsJson.Default.Settings) ?? new() : new();
+            }
+            catch (JsonException)
+            {
+                return new();
+            }
+        }
         try
         {
-            return JsonSerializer.Deserialize<Settings>(File.ReadAllText(FilePath)) ?? new();
+            return JsonSerializer.Deserialize(File.ReadAllText(FilePath), SettingsJson.Default.Settings) ?? new();
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
@@ -33,10 +62,10 @@ public sealed class Settings
         }
     }
 
-    /// <summary>No-op in the browser, where settings live only for the session.</summary>
     public void Save()
     {
-        if (!OperatingSystem.IsBrowser()) WritePrivate(FilePath, JsonSerializer.Serialize(this));
+        if (!OperatingSystem.IsBrowser()) WritePrivate(FilePath, JsonSerializer.Serialize(this, SettingsJson.Default.Settings));
+        else BrowserStore?.Set(BrowserKey, JsonSerializer.Serialize(this, SettingsJson.Default.Settings));
     }
 
     /// <summary>Writes a file readable only by the current user (permission set before the content goes in).</summary>
