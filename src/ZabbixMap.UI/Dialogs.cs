@@ -4,6 +4,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using ZabbixMap.UI.Controls;
 using ZabbixMap.UI.Services;
 using ZabbixMap.Core;
 
@@ -79,22 +80,24 @@ public static class Dialogs
     /// <summary>Edits a link in place; returns false when cancelled.</summary>
     public static async Task<bool> LinkAsync(Control owner, MapLink link, IReadOnlyList<(string Host, ItemInfo Item)> items, bool expressionMacros)
     {
-        var entries = items.Select(i => new LinkItem(i.Host, i.Item)).ToList();
-        var rx = new ComboBox { ItemsSource = entries.Where(e => e.Item.Key.Contains(".in")).ToList(), HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "(nenhum)" };
-        var tx = new ComboBox { ItemsSource = entries.Where(e => e.Item.Key.Contains(".out")).ToList(), HorizontalAlignment = HorizontalAlignment.Stretch, PlaceholderText = "(nenhum)" };
+        var entries = items.Select(i => new LinkItem(i.Host, i.Item)).OrderBy(e => e.ToString(), StringComparer.OrdinalIgnoreCase).ToList();
         var label = new TextBox { Text = link.Label, AcceptsReturn = true, MinHeight = 56 };
-        var style = new ComboBox { ItemsSource = new[] { "Linha", "Linha grossa", "Pontilhada", "Tracejada" }, SelectedIndex = link.DrawType switch { 2 => 1, 3 => 2, 4 => 3, _ => 0 }, HorizontalAlignment = HorizontalAlignment.Stretch };
-        var color = new TextBox { Text = link.Color };
 
-        void UpdateLabel()
+        SearchDropDown ItemPicker(string prefix, string direction)
         {
-            var lines = new List<string>();
-            if (rx.SelectedItem is LinkItem r) lines.Add("Rx: " + LabelResolver.BuildItemMacro(r.Host, r.Item.Key, expressionMacros));
-            if (tx.SelectedItem is LinkItem t) lines.Add("Tx: " + LabelResolver.BuildItemMacro(t.Host, t.Item.Key, expressionMacros));
-            if (lines.Count > 0) label.Text = string.Join('\n', lines);
+            var options = entries.Where(e => e.Item.Key.Contains(direction)).ToList();
+            var current = LabelResolver.TrafficItem(link.Label, prefix);
+            var picker = new SearchDropDown { Items = [.. options] };
+            // Selected before listening, so opening the dialog leaves the label as it was.
+            picker.SelectedItem = options.FirstOrDefault(o => current == (o.Host, o.Item.Key));
+            picker.SelectionChanged += () => label.Text = LabelResolver.SetTrafficLine(label.Text ?? "", prefix,
+                picker.SelectedItem is LinkItem i ? LabelResolver.BuildItemMacro(i.Host, i.Item.Key, expressionMacros) : null);
+            return picker;
         }
-        rx.SelectionChanged += (_, _) => UpdateLabel();
-        tx.SelectionChanged += (_, _) => UpdateLabel();
+        var rx = ItemPicker("Rx", ".in");
+        var tx = ItemPicker("Tx", ".out");
+        var style = new ComboBox { ItemsSource = new[] { "Linha", "Linha grossa", "Pontilhada", "Tracejada" }, SelectedIndex = link.DrawType switch { 2 => 1, 3 => 2, 4 => 3, _ => 0 }, HorizontalAlignment = HorizontalAlignment.Stretch };
+        var color = new ColorEditor { Color = link.Color };
 
         var body = new StackPanel
         {
@@ -105,7 +108,7 @@ public static class Dialogs
                 new TextBlock { Text = "Item de Tx (tráfego de saída)" }, tx,
                 new TextBlock { Text = "Rótulo" }, label,
                 new TextBlock { Text = "Estilo" }, style,
-                new TextBlock { Text = "Cor (hexadecimal)" }, color,
+                new TextBlock { Text = "Cor" }, color,
             },
         };
         var window = Shell("Link", body, out var buttons, 560);
@@ -115,7 +118,7 @@ public static class Dialogs
 
         link.Label = label.Text ?? "";
         link.DrawType = style.SelectedIndex switch { 1 => 2, 2 => 3, 3 => 4, _ => 0 };
-        link.Color = (color.Text ?? "").Trim().TrimStart('#');
+        link.Color = color.Color;
         return true;
     }
 

@@ -59,10 +59,15 @@ public class HostSummaryTests
     }
 
     [Fact]
-    public void ItemWithTwoComponents_AppearsInBoth()
+    public void ItemWithTwoComponents_IsListedOnce_AndCountsForBoth()
     {
         var item = Switch()[0] with { Tags = [new("component", "cpu"), new("component", "health")] };
-        Assert.Equal(["cpu", "health"], HostSummary.Group([item]).Select(s => s.Component));
+        // The order of the tags must not split items with the same components into two sections.
+        var reversed = item with { Id = "99", Tags = [new("component", "health"), new("component", "cpu")] };
+        var section = Assert.Single(HostSummary.Group([item, reversed]));
+        Assert.Equal("cpu, health", section.Component);
+        Assert.Equal(2, section.Items.Count);
+        Assert.Equal(["cpu", "health"], HostSummary.ComponentCounts([item]).Keys);
     }
 
     [Fact]

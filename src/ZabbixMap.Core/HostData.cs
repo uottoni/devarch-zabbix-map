@@ -64,9 +64,9 @@ public static class HostSummary
             .OrderBy(g => g.Key == Other).ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.Count());
 
-    /// <summary>An item tagged with two components appears in both, as in Zabbix.</summary>
+    /// <summary>Each item is listed once: one tagged with two components goes to a section named after both.</summary>
     public static IReadOnlyList<Section> Group(IEnumerable<HostItem> items) =>
-        items.SelectMany(i => ComponentsOf(i).Select(c => (Component: c, Item: i)))
+        items.Select(i => (Component: string.Join(", ", ComponentsOf(i).Order(StringComparer.OrdinalIgnoreCase)), Item: i))
             .GroupBy(x => (x.Component, Subgroup: SubgroupOf(x.Item)))
             .OrderBy(g => g.Key.Component == Other).ThenBy(g => g.Key.Component, StringComparer.OrdinalIgnoreCase)
             .ThenBy(g => g.Key.Subgroup != null).ThenBy(g => g.Key.Subgroup, StringComparer.OrdinalIgnoreCase)

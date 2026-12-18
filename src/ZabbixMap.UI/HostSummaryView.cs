@@ -226,7 +226,7 @@ public sealed class HostSummaryView : UserControl
         var rows = new List<object>();
         foreach (var section in HostSummary.Group(visible))
         {
-            if (_selectedComponents.Count > 0 && !_selectedComponents.Contains(section.Component)) continue;
+            if (_selectedComponents.Count > 0 && !section.Items.SelectMany(HostSummary.ComponentsOf).Any(_selectedComponents.Contains)) continue;
             rows.Add(new SectionRow(section.Subgroup == null ? section.Component : $"{section.Component} › {section.Subgroup}", section.Items.Count));
             rows.AddRange(section.Items.Select(i => new ItemRow(i)));
         }
