@@ -13,6 +13,10 @@ static class Program
     {
         // Before the app starts: settings and credentials are read while the main view is built.
         Settings.BrowserStore = new BrowserStorage();
+#if !DEBUG
+        // The published site may run on shared computers: only the session stays in localStorage.
+        Settings.PasswordStorageAllowed = false;
+#endif
         return BuildAvaloniaApp().WithInterFont().StartBrowserAppAsync("out");
     }
 

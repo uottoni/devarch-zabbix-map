@@ -40,6 +40,7 @@ public partial class MainView : UserControl
     public string Title { get; private set; } = "ZabbixMap";
     public Action<string, string> Notify { get; set; } = DesktopNotifier.Show;
     public ISecretStore Secrets { get; set; } = SecretStores.CreateDefault();
+    public bool RememberPassword { get; set; } = Settings.PasswordStorageAllowed;
     public Func<ConnectionInput, Task<(IZabbixClient Client, string Secret)>> Connect { get; set; } = ConnectToServerAsync;
     public Func<string?, Task<ConnectionInput?>> AskConnection { get; set; }
 
@@ -97,7 +98,11 @@ public partial class MainView : UserControl
         };
 
         Tree.KeyDown += OnTreeKeyDown;
-        Tree.DoubleTapped += async (_, _) => await GuardAsync(ActivateTreeSelectionAsync);
+        Tree.DoubleTapped += async (_, e) =>
+        {
+            // Two quick clicks on the icon already toggled the node twice.
+            if (e.Source is not Control { Name: "Expander" }) await GuardAsync(ActivateTreeSelectionAsync);
+        };
         Tree.ContextRequested += OnTreeContext;
         Tree.AddHandler(PointerPressedEvent, OnTreePointerPressed, RoutingStrategies.Tunnel);
         Tree.AddHandler(PointerMovedEvent, OnTreePointerMoved, RoutingStrategies.Tunnel);
@@ -157,6 +162,9 @@ public partial class MainView : UserControl
             _settings.Save();
         }
 
+        // Drops a password saved by a build that kept it.
+        if (!RememberPassword && _settings.Url != "") await Secrets.DeleteAsync(PasswordAccount(_settings.Url));
+
         var secret = _settings.Url == "" ? null : await Secrets.GetAsync(_settings.Url);
         string? error = null;
         if (secret != null)
@@ -200,7 +208,7 @@ public partial class MainView : UserControl
 
     /// <summary>The password saved for the current server and user, or null.</summary>
     async Task<string?> SavedPasswordAsync() =>
-        _settings.Url == "" || _settings.User == "" ? null : await Secrets.GetAsync(PasswordAccount(_settings.Url));
+        !RememberPassword || _settings.Url == "" || _settings.User == "" ? null : await Secrets.GetAsync(PasswordAccount(_settings.Url));
 
     static string PasswordAccount(string url) => url + "#senha";
 
@@ -234,7 +242,7 @@ public partial class MainView : UserControl
     /// <summary>What the user typed in the attempt that just failed, so the dialog reopens filled in.</summary>
     ConnectionInput? _failedInput;
 
-    /// <summary>Connects and stores the credential: the API token, or the session a password login returns. The password itself is never stored.</summary>
+    /// <summary>Connects and stores the credential: the API token, or the session a password login returns. The password is stored too when <see cref="RememberPassword"/> allows it.</summary>
     public async Task ConnectAndSaveAsync(ConnectionInput input)
     {
         var (client, secret) = await Connect(input);
@@ -246,7 +254,7 @@ public partial class MainView : UserControl
         _settings.Save();
         await Secrets.SetAsync(client.BaseUrl, secret);
         // The password is kept (in the OS keyring, or the browser profile) so an expired session logs in again by itself.
-        if (input.Password != "") await Secrets.SetAsync(PasswordAccount(client.BaseUrl), input.Password);
+        if (RememberPassword && input.Password != "") await Secrets.SetAsync(PasswordAccount(client.BaseUrl), input.Password);
         else await Secrets.DeleteAsync(PasswordAccount(client.BaseUrl));
         await AttachAsync(client);
     }
@@ -270,7 +278,7 @@ public partial class MainView : UserControl
     async Task<ConnectionInput?> AskConnectionAsync(string? error)
     {
         var savedToken = _settings.Url == "" || _settings.SessionLogin ? "" : await Secrets.GetAsync(_settings.Url) ?? "";
-        return await Dialogs.ConnectionAsync(this, _settings, savedToken, error, _failedInput, await SavedPasswordAsync() ?? "");
+        return await Dialogs.ConnectionAsync(this, _settings, savedToken, error, _failedInput, await SavedPasswordAsync() ?? "", RememberPassword);
     }
 
     public async Task AttachAsync(IZabbixClient client)
@@ -759,7 +767,8 @@ public partial class MainView : UserControl
     void OnTreePointerPressed(object? sender, PointerPressedEventArgs e)
     {
         _treePressNode = (e.Source as Control)?.DataContext as TreeNode;
-        if (e.Source is Control { Name: "Expander" } && _treePressNode != null)
+        // Rows without children keep the normal press, so a host can still be selected and dragged by its dot.
+        if (e.Source is Control { Name: "Expander" } && _treePressNode is { Children.Count: > 0 } && e.GetCurrentPoint(Tree).Properties.IsLeftButtonPressed)
         {
             Toggle(_treePressNode);
             e.Handled = true;

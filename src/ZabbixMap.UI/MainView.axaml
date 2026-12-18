@@ -13,6 +13,7 @@
     <Style Selector="ListBoxItem">
       <Setter Property="MinHeight" Value="22" />
       <Setter Property="Padding" Value="2,0" />
+      <Setter Property="VerticalContentAlignment" Value="Stretch" />
     </Style>
   </UserControl.Styles>
   <Panel>
@@ -59,8 +60,13 @@
           <ListBox.ItemTemplate>
             <DataTemplate x:DataType="app:TreeNode">
               <StackPanel Orientation="Horizontal" Spacing="4" Margin="{Binding Indent}">
-                <TextBlock x:Name="Expander" Text="{Binding Glyph}" Width="14" TextAlignment="Center" VerticalAlignment="Center" />
-                <Ellipse Width="9" Height="9" Fill="{Binding Dot}" VerticalAlignment="Center" />
+                <!-- Área do ícone: o fundo transparente faz toda ela receber o clique, não só o desenho do +/-. -->
+                <Border x:Name="Expander" Background="Transparent">
+                  <StackPanel Orientation="Horizontal" Spacing="4" IsHitTestVisible="False">
+                    <TextBlock Text="{Binding Glyph}" Width="14" TextAlignment="Center" VerticalAlignment="Center" />
+                    <Ellipse Width="9" Height="9" Fill="{Binding Dot}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Border>
                 <TextBlock Text="{Binding Title}" VerticalAlignment="Center" />
               </StackPanel>
             </DataTemplate>
