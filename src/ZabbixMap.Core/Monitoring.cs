@@ -121,6 +121,31 @@ public static partial class LabelResolver
         foreach (Match m in LegacyMacro().Matches(label)) yield return (m.Groups["host"].Value, m.Groups["key"].Value);
     }
 
+    /// <summary>The item read by the label line that starts with "Rx:" or "Tx:", in any letter case.</summary>
+    public static (string Host, string Key)? TrafficItem(string label, string prefix)
+    {
+        var line = label.Split('\n').FirstOrDefault(l => IsLine(l, prefix));
+        if (line == null) return null;
+        var items = ReferencedItems(line).ToList();
+        return items.Count > 0 ? items[0] : null;
+    }
+
+    /// <summary>Replaces (or, with a null macro, removes) only the "Rx:"/"Tx:" line; the other lines of the label stay.</summary>
+    public static string SetTrafficLine(string label, string prefix, string? macro)
+    {
+        var lines = label == "" ? [] : label.ReplaceLineEndings("\n").Split('\n').ToList();
+        var at = lines.FindIndex(l => IsLine(l, prefix));
+        if (at < 0)
+        {
+            if (macro != null) lines.Add($"{prefix}: {macro}");
+        }
+        else if (macro == null) lines.RemoveAt(at);
+        else lines[at] = $"{lines[at][..(lines[at].IndexOf(':') + 1)]} {macro}";
+        return string.Join('\n', lines);
+    }
+
+    static bool IsLine(string line, string prefix) => line.TrimStart().StartsWith(prefix + ":", StringComparison.OrdinalIgnoreCase);
+
     public static string BuildItemMacro(string host, string key, bool expressionSyntax) =>
         expressionSyntax ? $"{{?last(/{host}/{key})}}" : $"{{{host}:{key}.last()}}";
 
