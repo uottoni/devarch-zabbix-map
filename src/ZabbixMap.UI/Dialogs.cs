@@ -51,12 +51,12 @@ public static class Dialogs
         return await window.ShowDialog<string?>(owner);
     }
 
-    public static async Task<ConnectionInput?> ConnectionAsync(Control owner, Settings settings, string savedToken, string? error, ConnectionInput? previous = null, string savedPassword = "")
+    public static async Task<ConnectionInput?> ConnectionAsync(Control owner, Settings settings, string savedToken, string? error, ConnectionInput? previous = null, string savedPassword = "", bool rememberPassword = true)
     {
         var url = new TextBox { Text = previous?.Url ?? (settings.Url != "" ? settings.Url : Settings.DefaultUrl), PlaceholderText = "https://zabbix.exemplo.com" };
         var token = new TextBox { Text = previous?.Token ?? savedToken, PasswordChar = '•', PlaceholderText = "Recomendado (Zabbix 5.4+)" };
         var user = new TextBox { Text = previous?.User ?? settings.User };
-        var password = new TextBox { Text = previous?.Password ?? savedPassword, PasswordChar = '•', PlaceholderText = "Fica salva neste computador" };
+        var password = new TextBox { Text = previous?.Password ?? savedPassword, PasswordChar = '•', PlaceholderText = rememberPassword ? "Fica salva neste computador" : "Não é salva; só a sessão fica guardada" };
         var ignore = new CheckBox { Content = "Ignorar erros de certificado TLS (somente em rede confiável)", IsChecked = previous?.IgnoreCertificateErrors ?? settings.IgnoreCertificateErrors };
         var body = new StackPanel { Spacing = 4 };
         if (error != null) body.Children.Add(new TextBlock { Text = error, Foreground = Avalonia.Media.Brushes.Firebrick, TextWrapping = Avalonia.Media.TextWrapping.Wrap });

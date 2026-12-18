@@ -125,6 +125,26 @@ public class ConnectionTests
     }
 
     [AvaloniaFact]
+    public async Task WithoutRememberPassword_KeepsOnlyTheSession()
+    {
+        var h = new Harness();
+        var first = h.View(new Settings());
+        first.RememberPassword = false;
+        await first.ConnectAndSaveAsync(new ConnectionInput(Url, "", "ulisses", "senha-secreta", false));
+        Assert.Equal([Url], h.Store.Values.Keys);
+
+        // A password left by an earlier build is dropped, not used, once the session expires.
+        h.Store.Values[Url + "#senha"] = "senha-secreta";
+        var next = h.View(new Settings { Url = Url, User = "ulisses", SessionLogin = true });
+        next.RememberPassword = false;
+        h.Failure = new ZabbixApiException("Session terminated, re-login, please.");
+        await next.StartAsync();
+
+        Assert.Empty(h.Store.Values);
+        Assert.Contains("expirou", Assert.Single(h.Asked));
+    }
+
+    [AvaloniaFact]
     public async Task ExpiredSession_LogsInAgainWithTheSavedPassword()
     {
         var h = new Harness();

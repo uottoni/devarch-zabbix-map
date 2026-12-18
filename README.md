@@ -40,11 +40,11 @@ O cliente lê `apiinfo.version` e adapta autenticação, formato dos elementos, 
 
 Rótulos de tráfego no frontend do próprio Zabbix aparecem como valor bruto; a formatação em `Gbps` é feita por este app.
 
-A conexão fica guardada na máquina: o token de API, ou a sessão devolvida pelo login com senha, vai para o cofre do sistema (Secret Service/KWallet/GNOME Keyring no Linux, Keychain no macOS). No Windows, ou quando não há cofre disponível, vai para `secrets.json` na pasta de configuração do usuário, com permissão só do usuário; no Windows o valor também é cifrado com DPAPI. A senha nunca é salva. Se a sessão expirar no Zabbix, o app pede o login de novo.
+A conexão fica guardada na máquina: o token de API, ou a sessão devolvida pelo login com senha, vai para o cofre do sistema (Secret Service/KWallet/GNOME Keyring no Linux, Keychain no macOS). No Windows, ou quando não há cofre disponível, vai para `secrets.json` na pasta de configuração do usuário, com permissão só do usuário; no Windows o valor também é cifrado com DPAPI. No login com usuário e senha, a senha também vai para o cofre, e o app entra de novo sozinho quando a sessão expira.
 
 ## Navegador (WebAssembly)
 
-O mesmo app roda no navegador, útil para depurar. No navegador não há bandeja, notificação do sistema nem janelas separadas: diálogos e o resumo do host abrem sobre o mapa, e conexão e configurações ficam só na memória da aba.
+O mesmo app roda no navegador, útil para depurar. No navegador não há bandeja, notificação do sistema nem janelas separadas: diálogos e o resumo do host abrem sobre o mapa, e conexão e configurações ficam no `localStorage` do navegador, **em texto puro**. Em Debug a senha também é salva ali; a versão publicada (Release) guarda só a sessão, e pede o login de novo quando ela expira.
 
 1. Instale uma vez a carga de trabalho de WebAssembly (exige root só se o .NET estiver instalado para todo o sistema; numa instalação do usuário, rode sem `sudo`):
 
@@ -52,7 +52,7 @@ O mesmo app roda no navegador, útil para depurar. No navegador não há bandeja
 
    Sem ela o projeto compila, mas as bibliotecas nativas de desenho (Skia) não entram e a tela fica em branco.
 
-2. O Zabbix não envia cabeçalhos CORS, então o navegador bloqueia a API. Em outro terminal, suba o proxy local:
+2. Se o seu Zabbix não enviar cabeçalhos CORS, o navegador bloqueia a API. Nesse caso, em outro terminal, suba o proxy local:
 
        dotnet run --project dev/CorsProxy -- https://zabbix.exemplo.com.br
 
@@ -65,6 +65,17 @@ O mesmo app roda no navegador, útil para depurar. No navegador não há bandeja
    Abra `http://localhost:5235` e conecte em `http://localhost:8089`, o proxy.
 
 Para colocar breakpoints no C#, abra a página no Chrome ou Edge com depuração remota (`--remote-debugging-port=9222`) e acesse `http://localhost:5235/_framework/debug`. Visual Studio e Rider também anexam pelo perfil em `src/ZabbixMap.Browser/Properties/launchSettings.json`. O console do navegador mostra o `Console.WriteLine` e as exceções do app.
+
+## Publicar (Docker / Dokploy)
+
+O `Dockerfile` compila a versão web e a serve com Kestrel na porta **8080**, sem TLS (o proxy à frente cuida disso).
+
+    docker build -t zabbix-map-web .
+    docker run --rm -p 8080:8080 zabbix-map-web
+
+No Dokploy: crie uma aplicação apontando para o repositório, com **Build Type** `Dockerfile`, e em **Domains** informe a porta `8080` com HTTPS.
+
+O navegador de cada usuário chama a API do Zabbix direto, então o Zabbix precisa ser acessível por ele, em HTTPS, e enviar `Access-Control-Allow-Origin`. O `dev/docker-compose.yml` é só o Zabbix local de desenvolvimento.
 
 ## Depurar no VS Code
 
@@ -81,6 +92,7 @@ Para colocar breakpoints no C#, abra a página no Chrome ou Edge com depuração
 | `src/ZabbixMap.UI` | Interface Avalonia compartilhada |
 | `src/ZabbixMap.App` | Executável desktop |
 | `src/ZabbixMap.Browser` | Executável WebAssembly |
+| `src/ZabbixMap.Web` | Servidor Kestrel da versão web publicada |
 | `dev/CorsProxy` | Proxy de CORS para desenvolvimento no navegador |
 
 ## Testes

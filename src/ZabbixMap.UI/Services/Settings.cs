@@ -25,6 +25,9 @@ public sealed class Settings
     public static IKeyValueStore? BrowserStore { get; set; }
     const string BrowserKey = "zabbixmap.settings";
 
+    /// <summary>False in the published web build: only the session is stored, never the password.</summary>
+    public static bool PasswordStorageAllowed { get; set; } = true;
+
     public string Url { get; set; } = "";
     public string User { get; set; } = "";
     public bool IgnoreCertificateErrors { get; set; }

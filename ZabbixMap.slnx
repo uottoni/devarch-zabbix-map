@@ -3,6 +3,7 @@
   <Project Path="src/ZabbixMap.UI/ZabbixMap.UI.csproj" />
   <Project Path="src/ZabbixMap.App/ZabbixMap.App.csproj" />
   <Project Path="src/ZabbixMap.Browser/ZabbixMap.Browser.csproj" />
+  <Project Path="src/ZabbixMap.Web/ZabbixMap.Web.csproj" />
   <Project Path="dev/CorsProxy/CorsProxy.csproj" />
   <Project Path="tests/ZabbixMap.Tests/ZabbixMap.Tests.csproj" />
 </Solution>
